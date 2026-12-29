@@ -1,0 +1,97 @@
+namespace vamp_admin
+
+priv fn control(field: Field, value: str) -> html.Html fails { html.Error } {
+    let key = field.key
+    let control = match field.input {
+        .ReadOnly => return html.Html.empty(),
+        .Text => html.strict"""
+            <input class="input w-full" id="admin-$key" name="$key" type="text" value="$value">
+            """?,
+        .Multiline => {
+            // HTML parsers discard the first line break after the opening tag.
+            let prefix = "\n"
+            html.strict"""
+                <textarea class="textarea w-full" id="admin-$key" name="$key" rows="4">$prefix$value</textarea>
+                """?
+        },
+    }
+    html.strict"""
+        <label for="admin-$key" class="font-semibold">${field.label}</label>
+        $control
+        """?
+}
+
+priv fn form(resource: Resource, action: html.Url, title: str, token: str, controls: [html.Html], message: str)
+    -> html.Html fails { Error, html.Error } {
+    if token.is_empty() { fail Error.MissingToken }
+    let link = back(resource)?
+    let fields = html.Html.concat(controls)
+    let feedback = if message.is_empty() { html.Html.empty() } else {
+        html.strict"<p role=\"alert\" class=\"text-error\">$message</p>"?
+    }
+    html.strict"""
+        <section>
+          $link
+          <h1 class="text-2xl font-semibold">$title</h1>
+          $feedback
+          <form method="post" action="$action">
+            <input type="hidden" name="token" value="$token">
+            <fieldset class="fieldset">
+              <legend class="fieldset-legend">${resource.label}</legend>
+              $fields
+            </fieldset>
+            <button class="btn btn-primary mt-4" type="submit">Save</button>
+          </form>
+        </section>
+        """?
+}
+
+/// Use values in create_fields order for a validation rerender.
+pub fn create_form(resource: Resource, token: str, values: [str] = [], message: str = "")
+    -> html.Html fails { Error, html.Error } {
+    let keys = create_fields(resource)?
+    if !values.is_empty() && values.len() != keys.len() { fail Error.InvalidRow }
+    let controls: Vec<html.Html> = []
+    for field in resource.fields {
+        if field.input == .ReadOnly { continue }
+        let value = if values.is_empty() { "" } else { values[controls.len()].clone() }
+        controls.push(control(field, value)?)
+    }
+    let path = html.Url.parse_local("/admin/${resource.key}")?
+    form(resource, path, "New record", token, controls, message)?
+}
+
+pub fn edit(resource: Resource, row: Row, token: str, message: str = "")
+    -> html.Html fails { Error, html.Error } {
+    let _ = update_fields(resource, row)?
+    let controls: Vec<html.Html> = []
+    controls.push(html.strict"""
+        <input type="hidden" name="_method" value="PATCH">
+        <input type="hidden" name="lock_version" value="${row.version}">
+        """?)
+    for field in resource.fields {
+        if field.input == .ReadOnly { continue }
+        let i = position(row, field.key)?
+        controls.push(control(field, row.values[i].1)?)
+    }
+    let path = html.Url.parse_local("/admin/${resource.key}/${row.id}")?
+    form(resource, path, "Edit ${row.id}", token, controls, message)?
+}
+
+/// Render separately from edit, never as a nested form.
+pub fn delete_form(resource: Resource, row: Row, token: str) -> html.Html fails { Error, html.Error } {
+    authorize_delete(resource, row)?
+    if token.is_empty() { fail Error.MissingToken }
+    let path = html.Url.parse_local("/admin/${resource.key}/${row.id}")?
+    html.strict"""
+        <details>
+          <summary class="link text-error">Delete ${resource.label} · ${row.id}</summary>
+          <form method="post" action="$path">
+            <input type="hidden" name="token" value="$token">
+            <input type="hidden" name="_method" value="DELETE">
+            <input type="hidden" name="lock_version" value="${row.version}">
+            <button type="submit" class="btn btn-error">Confirm deletion</button>
+          </form>
+        </details>
+        """?
+}

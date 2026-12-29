@@ -1,0 +1,207 @@
+namespace vamp_admin
+
+priv fn rejected(page: Option<html.Html>) -> bool { page is .None }
+
+priv fn events() -> Resource {
+    Resource {
+        key: "events", label: "Events", visible: true,
+        fields: [
+            .{ key: "title", label: "Title", input: .Text },
+            .{ key: "category", label: "Category" },
+            .{ key: "notes", label: "Staff notes", listed: false, input: .Multiline },
+        ],
+    }
+}
+
+priv fn concert() -> Row {
+    Row {
+        id: "42", version: 3, readable: true, editable: true,
+        values: [("category", "Music"), ("notes", "Setup at 3"), ("title", "Concert")],
+    }
+}
+
+test "registration and navigation use one declaration and omit hidden resources" {
+    let visible = events()
+    let hidden = Resource { key: "users", label: "Users", fields: [.{ key: "email", label: "Email" }] }
+    let admin = [visible, hidden]
+    register(admin)?
+    let nav = navigation(admin)?
+    assert nav.as_str().contains("href=\"/admin/events\"")
+    assert nav.as_str().contains("Events")
+    assert !nav.as_str().contains("Users")
+    assert navigation([])?.is_empty()
+    assert (try register([events(), events()])) is .Err(.Duplicate)
+}
+
+test "default denial applies to list, detail, editor and every mutation" {
+    let collection = events()
+    collection.visible = false
+    let row = concert()
+    assert rejected(try index(collection, []))
+    assert rejected(try show(collection, row))
+    assert rejected(try edit(collection, row, "x"))
+    assert (try update_fields(collection, row)) is .Err(.Denied)
+    collection.visible = true
+    assert (try create_fields(collection)) is .Err(.Denied)
+    assert rejected(try delete_form(collection, row, "x"))
+    row.readable = false
+    row.deletable = true
+    assert rejected(try show(collection, row))
+    assert rejected(try edit(collection, row, "x"))
+    assert (try update_fields(collection, row)) is .Err(.Denied)
+    assert (try authorize_delete(collection, row)) is .Err(.Denied)
+    row.readable = true
+    row.editable = false
+    assert rejected(try edit(collection, row, "x"))
+    assert (try update_fields(collection, row)) is .Err(.Denied)
+    assert !show(collection, row)?.as_str().contains("/edit")
+}
+
+test "list skips denied rows entirely and projects listed fields in declared order" {
+    let hidden = Row { id: "77", values: [("title", "Private")] }
+    let page = index(events(), [hidden, concert()])?
+    let listing = page.as_str()
+    assert listing.contains("href=\"/admin/events/42\"")
+    assert listing.contains("href=\"/admin/events/42/edit\"")
+    assert listing.contains("Concert</td><td>Music")
+    assert !listing.contains("Private") && !listing.contains("77")
+    assert !listing.contains("Setup at 3") && !listing.contains("Staff notes")
+    assert !listing.contains("/new")
+    assert index(events(), [])?.as_str().contains("No records")
+    let detail = show(events(), concert())?
+    assert detail.as_str().contains("Setup at 3")
+    assert detail.as_str().contains("Staff notes")
+}
+
+test "ambiguous declarations and projections are rejected" {
+    for bad in ["", "../", "a?x", "a#b", "api/items", "%2f", "Users", "99"] {
+        let invalid = events()
+        invalid.key = bad.clone()
+        assert (try register([invalid])) is .Err(.InvalidResource)
+    }
+    for bad in ["", "id", "lock_version", "_method", "token", "person[role]", "A", "a&b"] {
+        let invalid = events()
+        invalid.fields[0].key = bad.clone()
+        assert (try register([invalid])) is .Err(.InvalidField)
+    }
+    let duplicate = events()
+    duplicate.fields.push(.{ key: "notes", label: "Other" })
+    assert (try register([duplicate])) is .Err(.Duplicate)
+    let extra = concert()
+    extra.values.push(("secret", "unknown"))
+    assert rejected(try show(events(), extra))
+    let ambiguous = concert()
+    ambiguous.values[2] = ("category", "unexpected")
+    assert rejected(try index(events(), [ambiguous]))
+    let missing = concert()
+    missing.values.truncate(2)
+    assert rejected(try edit(events(), missing, "x"))
+}
+
+test "member links accept UUIDs and reject unsafe or ambiguous path segments" {
+    let row = concert()
+    row.id = "019bcb9a-704b-7000-8000-123456789abc"
+    assert show(events(), row)?.as_str().contains("/admin/events/019bcb9a-704b-7000-8000-123456789abc/edit")
+    for bad in ["", ".", "..", "new", "foo/bar", "//bad", "?id", "#edit", "a\\b", "a%20b"] {
+        row.id = bad.clone()
+        assert rejected(try show(events(), row))
+        assert rejected(try edit(events(), row, "x"))
+    }
+}
+
+test "edit posts a versioned PATCH with the exact writable field allowlist" {
+    let row = concert()
+    let keys = update_fields(events(), row)?
+    assert keys.len() == 2 && keys[0] == "title" && keys[1] == "notes"
+    let page = edit(events(), row, "form-token")?
+    let form = page.as_str()
+    assert form.contains("action=\"/admin/events/42\"")
+    assert form.contains("method=\"post\"")
+    assert form.contains("name=\"token\" value=\"form-token\"")
+    assert form.contains("name=\"_method\" value=\"PATCH\"")
+    assert form.contains("name=\"lock_version\" value=\"3\"")
+    assert form.contains("name=\"title\"") && form.contains("name=\"notes\"")
+    assert !form.contains("name=\"category\"") && !form.contains("Music")
+    assert !form.contains("DELETE")
+    assert rejected(try edit(events(), row, ""))
+    for bad in [-1i64, 0, 9223372036854775807] {
+        row.version = bad
+        assert (try update_fields(events(), row)) is .Err(.InvalidVersion)
+    }
+}
+
+test "create and delete are independently selected, scoped form operations" {
+    let collection = events()
+    let row = concert()
+    assert rejected(try create_form(collection, "form-token"))
+    collection.creatable = true
+    assert index(collection, [])?.as_str().contains("/admin/events/new")
+    assert create_fields(collection)?.len() == 2
+    let page = create_form(collection, "form-token")?
+    let create = page.as_str()
+    assert create.contains("action=\"/admin/events\"")
+    assert create.contains("name=\"token\" value=\"form-token\"")
+    assert !create.contains("_method") && !create.contains("lock_version")
+    assert !create.contains("category")
+    assert (try authorize_delete(collection, row)) is .Err(.Denied)
+    row.deletable = true
+    row.editable = false
+    authorize_delete(collection, row)?
+    let remove = delete_form(collection, row, "form-token")?
+    assert remove.as_str().contains("name=\"_method\" value=\"DELETE\"")
+    assert remove.as_str().contains("name=\"lock_version\" value=\"3\"")
+    assert remove.as_str().contains("Confirm deletion")
+    assert !remove.as_str().contains("name=\"title\"")
+    assert rejected(try delete_form(collection, row, ""))
+}
+
+test "labels, cell data and attributes can only supply text" {
+    let collection = events()
+    collection.label = "<b>Events</b>"
+    collection.fields[0].label = "Event <title>"
+    let row = concert()
+    row.values[1] = ("notes", "\n</textarea><script>alert(1)</script>")
+    row.values[2] = ("title", "A & B \"onfocus\"")
+    let list = index(collection, [concert()])?
+    assert list.as_str().contains("&lt;b&gt;Events&lt;/b&gt;")
+    assert list.as_str().contains("Event &lt;title&gt;")
+    let form = edit(collection, row, "s\"&", "Check <title>")?
+    assert form.as_str().contains("A &amp; B &quot;onfocus&quot;")
+    assert form.as_str().contains("s&quot;&amp;")
+    assert form.as_str().contains("\n\n&lt;/textarea&gt;")
+    assert form.as_str().contains("Check &lt;title&gt;")
+    assert !form.as_str().contains("<script>")
+    assert !show(collection, row)?.as_str().contains("<script>")
+}
+
+test "a list can omit detail-only fields while show and edit require them" {
+    let row = concert()
+    row.values = [("title", "Concert"), ("category", "Music")]
+    assert index(events(), [concert()])?.as_str().contains("/admin/events/42/edit")
+    assert rejected(try show(events(), row))
+    assert (try update_fields(events(), row)) is .Err(.InvalidRow)
+    let listing = index(events(), [row])?
+    assert listing.as_str().contains("Concert</td><td>Music")
+}
+
+test "read-only declarations grant no editable attributes even with a broad role" {
+    let collection = events()
+    collection.creatable = true
+    collection.fields[0].input = .ReadOnly
+    collection.fields[2].input = .ReadOnly
+    assert (try create_fields(collection)) is .Err(.Denied)
+    assert (try update_fields(collection, concert())) is .Err(.Denied)
+    let listing = index(collection, [concert()])?
+    assert !listing.as_str().contains("/new") && !listing.as_str().contains("/edit")
+}
+
+test "a failed create can redisplay submitted fields without enabling protected inputs" {
+    let collection = events()
+    collection.creatable = true
+    let form = create_form(collection, "token", ["Bad & title", "Private"], "Check title")?
+    assert form.as_str().contains("Bad &amp; title")
+    assert form.as_str().contains("Private") && form.as_str().contains("Check title")
+    assert !form.as_str().contains("category")
+    assert rejected(try create_form(collection, "token", ["Too", "Many", "Fields"]))
+    assert rejected(try create_form(collection, ""))
+}

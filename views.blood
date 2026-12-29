@@ -1,0 +1,110 @@
+namespace vamp_admin
+
+priv fn back(resource: Resource) -> html.Html fails { html.Error } {
+    let path = html.Url.parse_local("/admin/${resource.key}")?
+    html.strict"<a class=\"link\" href=\"$path\">${resource.label}</a>"?
+}
+
+pub fn navigation(resources: [Resource]) -> html.Html fails { Error, html.Error } {
+    register(resources)?
+    let parts: Vec<html.Html> = []
+    for resource in resources {
+        if !resource.visible { continue }
+        let link = back(resource)?
+        parts.push(html.strict"<li>$link</li>"?)
+    }
+    if parts.is_empty() { return html.Html.empty() }
+    let items = html.Html.concat(parts)
+    html.strict"<nav aria-label=\"Administration\"><ul class=\"menu menu-horizontal\">$items</ul></nav>"?
+}
+
+priv fn edit_link(resource: Resource, row: Row) -> html.Html fails { html.Error } {
+    if !row.editable || (try check_version(row)) is .Err(_) ||
+        (try writable(resource)) is .Err(_) { return html.Html.empty() }
+    let path = html.Url.parse_local("/admin/${resource.key}/${row.id}/edit")?
+    html.strict"<a class=\"link\" href=\"$path\" aria-label=\"Edit ${row.id}\">Edit</a>"?
+}
+
+priv fn table_row(resource: Resource, row: Row) -> html.Html fails { Error, html.Error } {
+    check_row(resource, row, true)?
+    let cells: Vec<html.Html> = []
+    for field in resource.fields {
+        if !field.listed { continue }
+        let i = position(row, field.key)?
+        cells.push(html.strict"<td>${row.values[i].1}</td>"?)
+    }
+    let values = html.Html.concat(cells)
+    let path = html.Url.parse_local("/admin/${resource.key}/${row.id}")?
+    let action = edit_link(resource, row)?
+    html.strict"""
+        <tr>
+          <th scope="row"><a class="link" href="$path">${row.id}</a></th>
+          $values
+          <td>$action</td>
+        </tr>
+        """?
+}
+
+/// Render one authorized page. Apply your query scope before counting or paginating.
+pub fn index(resource: Resource, rows: [Row]) -> html.Html fails { Error, html.Error } {
+    visible(resource)?
+    let create = if (try create_fields(resource)) is .Ok(_) {
+        let path = html.Url.parse_local("/admin/${resource.key}/new")?
+        html.strict"<a class=\"btn btn-primary\" href=\"$path\">New record</a>"?
+    } else { html.Html.empty() }
+    let parts: Vec<html.Html> = []
+    for row in rows {
+        if row.readable { parts.push(table_row(resource, row)?) }
+    }
+    let content = if parts.is_empty() {
+        html.strict"<p>No records</p>"?
+    } else {
+        let columns: Vec<html.Html> = []
+        for field in resource.fields {
+            if field.listed { columns.push(html.strict"<th scope=\"col\">${field.label}</th>"?) }
+        }
+        let headers = html.Html.concat(columns)
+        let body = html.Html.concat(parts)
+        html.strict"""
+            <div class="overflow-x-auto">
+              <table class="table" aria-label="${resource.label}">
+                <thead><tr><th scope="col">ID</th>$headers<th scope="col">Actions</th></tr></thead>
+                <tbody>$body</tbody>
+              </table>
+            </div>
+            """?
+    }
+    html.strict"""
+        <section>
+          <header class="flex items-center justify-between gap-4">
+            <h1 class="text-2xl font-semibold">${resource.label}</h1>
+            $create
+          </header>
+          $content
+        </section>
+        """?
+}
+
+pub fn show(resource: Resource, row: Row) -> html.Html fails { Error, html.Error } {
+    visible(resource)?
+    check_row(resource, row, false)?
+    let parts: Vec<html.Html> = []
+    for field in resource.fields {
+        let i = position(row, field.key)?
+        parts.push(html.strict"""
+            <dt class="font-semibold">${field.label}</dt>
+            <dd class="whitespace-pre-wrap">${row.values[i].1}</dd>
+            """?)
+    }
+    let link = back(resource)?
+    let action = edit_link(resource, row)?
+    let details = html.Html.concat(parts)
+    html.strict"""
+        <section>
+          $link
+          <h1 class="text-2xl font-semibold">${resource.label} · ${row.id}</h1>
+          <dl class="my-4 grid gap-2">$details</dl>
+          $action
+        </section>
+        """?
+}
