@@ -7,7 +7,7 @@ Register a resource once, then render a staff list, detail page and ordinary HTM
 From a generated Vampiric app, run the following.
 
 ```sh
-blood pkg add github:maplepreneur/vamp_admin@v0.0.1
+blood pkg add github:VampiricHQ/vamp_admin@v0.0.1
 blood check
 ```
 
