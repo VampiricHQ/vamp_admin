@@ -1,0 +1,5 @@
+namespace vamp_admin.setup
+
+pub const SUMMARY: str = ""
+
+// The app owns resource registration and access checks.
